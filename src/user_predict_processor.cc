@@ -187,10 +187,6 @@ void UserPredictProcessor::OnCommit(Context* ctx) {
     auto current_time = std::chrono::steady_clock::now();
     state.last_commit_time() = current_time;
     state.last_action_time() = current_time;
-    bool prediction_on = ctx->get_option("prediction");
-    if (prediction_on && state.config().predict_style != "off") {
-      state.pending_cands() = state.GetPredictions(state.last_commit());
-    }
     if (state.config().predict_style == "post" ||
         state.config().predict_style == "all") {
       need_create_predict_segment_ = true;
