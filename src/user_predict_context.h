@@ -9,11 +9,12 @@
 
 #include <rime/common.h>
 #include <rime/dict/db.h>
+#include <rime/dict/level_db.h>
+#include <rime/dict/user_db.h>
 
 namespace rime {
 
 class Config;
-class LevelDb;
 
 namespace user_predict {
 
@@ -60,7 +61,8 @@ class UserPredictContext {
   bool initialized() const { return initialized_; }
 
   vector<PredictCandidate> GetPredictions(const string& prev_commit);
-  void RemoveCandidate(const string& word);
+
+  void ImportSgram(std::istream& in);
 
   static bool IsChineseChar(const string& c);
   static bool IsToneSymbol(const string& text);
@@ -71,11 +73,7 @@ class UserPredictContext {
   static vector<int> GetSuffixLengths(int len);
   static bool IsParticle(char32_t cp);
 
-  int CleanExpiredEntries(const string& key_prefix);
-  string ExportAll();
-  void ImportFromFile(std::istream& in);
   void PeriodicCleanup();
-
   void ResetMemoryChain();
 
  private:
@@ -92,7 +90,7 @@ class UserPredictContext {
                      set<string>& seen);
 
   UserPredictConfig config_;
-  the<LevelDb> db_;
+  the<UserDbWrapper<LevelDb>> db_;
 
   vector<string> history_;
   string last_commit_;

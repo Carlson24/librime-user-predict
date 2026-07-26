@@ -9,6 +9,7 @@
 #include <rime/config.h>
 #include <rime/dict/level_db.h>
 #include <rime/service.h>
+#include <rime/dict/user_db.h>
 
 #include "user_predict_context.h"
 
@@ -196,7 +197,7 @@ bool UserPredictContext::EnsureDb() {
 
   path db_path = Service::instance().deployer().user_data_dir / config_.db_name;
 
-  db_ = make_unique<LevelDb>(db_path, config_.db_name);
+  db_ = make_unique<UserDbWrapper<LevelDb>>(db_path, config_.db_name);
   if (!db_->Exists()) {
     if (!db_->Open())
       return false;
@@ -204,6 +205,12 @@ bool UserPredictContext::EnsureDb() {
     if (!db_->Open())
       return false;
   }
+
+  string tick_str;
+  if (!db_->MetaFetch("/tick", &tick_str)) {
+    db_->MetaUpdate("/tick", std::to_string(std::time(nullptr)));
+  }
+
   return true;
 }
 
@@ -238,17 +245,14 @@ void UserPredictContext::PeriodicCleanup() {
     if (key.empty() || key[0] == '\x01' || key[0] == '\0')
       continue;
 
-    size_t pipe_pos = value.find('|');
-    time_t ts = 0;
-    if (pipe_pos != string::npos) {
-      ts = static_cast<time_t>(std::stoll(value.substr(pipe_pos + 1)));
-    }
+    UserDbValue v(value);
+    time_t ts = static_cast<time_t>(v.tick);
 
     int limit;
-    if (key.compare(0, 2, "S\t") == 0) {
+    if (key.compare(0, 2, "S|") == 0) {
       limit = INT32_MAX;
     } else {
-      bool is_p_gram = (key.compare(0, 2, "P\t") == 0);
+      bool is_p_gram = (key.compare(0, 2, "P|") == 0);
       limit = is_p_gram ? config_.p_expiry_seconds : config_.expiry_seconds;
     }
 
@@ -297,21 +301,15 @@ void UserPredictContext::FetchAndClean(const string& query_key,
 
     string word = key.substr(query_key.size());
 
-    size_t pipe_pos = value.find('|');
-    int count = 0;
-    time_t ts = 0;
-    if (pipe_pos == string::npos) {
-      count = std::stoi(value);
-    } else {
-      count = std::stoi(value.substr(0, pipe_pos));
-      ts = static_cast<time_t>(std::stoll(value.substr(pipe_pos + 1)));
-    }
+    UserDbValue v(value);
+    int count = v.commits;
+    time_t ts = static_cast<time_t>(v.tick);
 
     int limit;
-    if (key.compare(0, 2, "S\t") == 0) {
+    if (key.compare(0, 2, "S|") == 0) {
       limit = INT32_MAX;
     } else {
-      bool is_p_gram = (key.compare(0, 2, "P\t") == 0);
+      bool is_p_gram = (key.compare(0, 2, "P|") == 0);
       limit = is_p_gram ? config_.p_expiry_seconds : config_.expiry_seconds;
     }
 
@@ -336,7 +334,7 @@ void UserPredictContext::FetchAndClean(const string& query_key,
                 return a.weight > b.weight;
               });
 
-    bool is_sgram = (query_key.compare(0, 2, "S\t") == 0);
+    bool is_sgram = (query_key.compare(0, 2, "S|") == 0);
     int i = 0;
     for (const auto& c : prefix_cands) {
       if (is_sgram) {
@@ -346,8 +344,9 @@ void UserPredictContext::FetchAndClean(const string& query_key,
         }
       } else {
         if (i >= config_.max_memory_branches) {
-          db_->Update(c.db_key,
-                      string{"0|"} + std::to_string(static_cast<int>(now)));
+          UserDbValue zero;
+          zero.tick = static_cast<TickCount>(now);
+          db_->Update(c.db_key, zero.Pack());
         } else {
           if (seen.find(c.word) == seen.end()) {
             cands.push_back(c);
@@ -369,7 +368,7 @@ vector<PredictCandidate> UserPredictContext::GetPredictions(
   set<string> seen;
 
   if (!history_.empty()) {
-    FetchAndClean(string{"S\t"} + history_.back() + "\t", 1000000.0, cands,
+    FetchAndClean(string{"S|"} + history_.back() + " \t", 1000000.0, cands,
                   seen);
   }
 
@@ -380,7 +379,7 @@ vector<PredictCandidate> UserPredictContext::GetPredictions(
     size_t len_u1 = Utf8Len(u1);
 
     if (len_u1 <= 4 && (len_u0 + len_u1) <= 5) {
-      FetchAndClean(string{"2\t"} + u0 + "\t" + u1 + "\t", 10000.0, cands,
+      FetchAndClean(string{"2|"} + u0 + "|" + u1 + " \t", 10000.0, cands,
                     seen);
     }
   }
@@ -398,7 +397,7 @@ vector<PredictCandidate> UserPredictContext::GetPredictions(
       string lookup_u1;
       for (size_t j = len_u1 - l; j < len_u1; j++)
         lookup_u1 += chars[j];
-      FetchAndClean(string{"1\t"} + lookup_u1 + "\t", 100.0, cands, seen);
+      FetchAndClean(string{"1|"} + lookup_u1 + " \t", 100.0, cands, seen);
       if (!cands.empty())
         break;
     }
@@ -411,7 +410,7 @@ vector<PredictCandidate> UserPredictContext::GetPredictions(
       string suffix;
       for (size_t j = chars.size() - l; j < chars.size(); j++)
         suffix += chars[j];
-      FetchAndClean(string{"P\t"} + suffix + "\t", 1.0, cands, seen);
+      FetchAndClean(string{"P|"} + suffix + " \t", 1.0, cands, seen);
       if (!cands.empty())
         break;
     }
@@ -426,147 +425,44 @@ vector<PredictCandidate> UserPredictContext::GetPredictions(
   return cands;
 }
 
-void UserPredictContext::RemoveCandidate(const string& word) {
-  if (!db_)
-    return;
-
-  if (!pending_cands_.empty()) {
-    for (const auto& c : pending_cands_) {
-      if (c.word == word) {
-        db_->Erase(c.db_key);
-        break;
-      }
-    }
-  }
-
-  auto chars = GetUtf8Chars(last_commit_);
-  auto lengths = GetSuffixLengths(static_cast<int>(chars.size()));
-  for (int l : lengths) {
-    string suffix;
-    for (size_t j = chars.size() - l; j < chars.size(); j++)
-      suffix += chars[j];
-    string p_key = string{"P\t"} + suffix + "\t" + word;
-    db_->Erase(p_key);
-  }
-}
-
-int UserPredictContext::CleanExpiredEntries(const string& key_prefix) {
-  if (!db_)
-    return 0;
-
-  time_t now = std::time(nullptr);
-  int deleted_count = 0;
-
-  auto da = db_->Query(key_prefix);
-  if (da && !da->exhausted()) {
-    string key, value;
-    while (da->GetNextRecord(&key, &value)) {
-      if (key.empty() || key[0] == '\x01' || key[0] == '\0')
-        continue;
-
-      size_t pipe_pos = value.find('|');
-      time_t ts = 0;
-      if (pipe_pos != string::npos) {
-        ts = static_cast<time_t>(std::stoll(value.substr(pipe_pos + 1)));
-      }
-
-      int limit;
-      if (key.compare(0, 2, "S\t") == 0) {
-        limit = INT32_MAX;
-      } else {
-        bool is_p_gram = (key.compare(0, 2, "P\t") == 0);
-        limit = is_p_gram ? config_.p_expiry_seconds : config_.expiry_seconds;
-      }
-
-      if (ts == 0)
-        ts = now - limit - 1;
-
-      if ((now - ts) > limit) {
-        db_->Erase(key);
-        deleted_count++;
-      }
-    }
-  }
-
-  ResetMemoryChain();
-  return deleted_count;
-}
-
-string UserPredictContext::ExportAll() {
-  if (!db_)
-    return {};
-
-  string result;
-  auto da = db_->Query(string{});
-  if (!da || da->exhausted())
-    return result;
-
-  string key, value;
-  while (da->GetNextRecord(&key, &value)) {
-    if (key.empty() || key[0] == '\x01' || key[0] == '\0')
-      continue;
-    result += key + "\t" + value + "\n";
-  }
-
-  ResetMemoryChain();
-  return result;
-}
-
-void UserPredictContext::ImportFromFile(std::istream& in) {
+void UserPredictContext::ImportSgram(std::istream& in) {
   if (!db_ || !in)
     return;
-
-  auto update_db = [&](const string& key, const string& value) {
-    string old_v;
-    if (db_->Fetch(key, &old_v) && !old_v.empty()) {
-      size_t old_pipe = old_v.find('|');
-      size_t new_pipe = value.find('|');
-      time_t old_ts = 0, new_ts = 0;
-      if (old_pipe != string::npos)
-        old_ts = static_cast<time_t>(std::stoll(old_v.substr(old_pipe + 1)));
-      if (new_pipe != string::npos)
-        new_ts = static_cast<time_t>(std::stoll(value.substr(new_pipe + 1)));
-
-      if (new_ts > old_ts)
-        db_->Update(key, value);
-    } else {
-      db_->Update(key, value);
-    }
-  };
 
   string line;
   while (std::getline(in, line)) {
     while (!line.empty() && (line.back() == '\n' || line.back() == '\r'))
       line.pop_back();
 
-    size_t tab_pos = line.find('\t');
-    if (tab_pos == string::npos)
+    if (line.empty() || line.compare(0, 2, "S|") != 0)
       continue;
 
-    if (line.compare(0, 2, "S\t") == 0) {
-      string ts = std::to_string(std::time(nullptr));
-      string value = "1|" + ts;
-
-      size_t pos = 0;
-      vector<string> tokens;
-      while (pos < line.size()) {
-        size_t next = line.find('\t', pos);
-        if (next == string::npos) {
-          tokens.push_back(line.substr(pos));
-          break;
-        }
-        tokens.push_back(line.substr(pos, next - pos));
-        pos = next + 1;
+    string content = line.substr(2);
+    vector<string> words;
+    size_t pos = 0;
+    while (pos < content.size()) {
+      while (pos < content.size() && content[pos] == ' ')
+        pos++;
+      if (pos >= content.size())
+        break;
+      size_t next = content.find(' ', pos);
+      if (next == string::npos) {
+        words.push_back(content.substr(pos));
+        break;
       }
+      words.push_back(content.substr(pos, next - pos));
+      pos = next + 1;
+    }
 
-      for (size_t i = 1; i + 1 < tokens.size(); i++) {
-        string key = "S\t" + tokens[i] + "\t" + tokens[i + 1];
-        update_db(key, value);
-      }
-    } else {
-      string k = line.substr(0, tab_pos);
-      string v = line.substr(tab_pos + 1);
-      update_db(k, v);
+    time_t now = std::time(nullptr);
+    UserDbValue sv;
+    sv.commits = 1;
+    sv.dee = 1;
+    sv.tick = static_cast<TickCount>(now);
+
+    for (size_t i = 0; i + 1 < words.size(); i++) {
+      string key = "S|" + words[i] + " \t" + words[i + 1];
+      db_->Update(key, sv.Pack());
     }
   }
 

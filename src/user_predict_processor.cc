@@ -9,7 +9,7 @@
 #include <rime/composition.h>
 #include <rime/config.h>
 #include <rime/context.h>
-#include <rime/dict/level_db.h>
+#include <rime/dict/user_db.h>
 #include <rime/engine.h>
 #include <rime/key_event.h>
 #include <rime/schema.h>
@@ -50,6 +50,7 @@ UserPredictProcessor::~UserPredictProcessor() {
   commit_connection_.disconnect();
   update_connection_.disconnect();
   delete_connection_.disconnect();
+  UserPredictContext::instance().Cleanup();
 }
 
 ProcessResult UserPredictProcessor::ProcessKeyEvent(const KeyEvent& key_event) {
@@ -142,7 +143,6 @@ ProcessResult UserPredictProcessor::ProcessKeyEvent(const KeyEvent& key_event) {
       (ch == XK_Delete || ch == XK_BackSpace)) {
     auto cand = context->GetSelectedCandidate();
     if (cand && cand->type() == "predict") {
-      ctx.RemoveCandidate(cand->text());
       context->Clear();
       ctx.ResetMemoryChain();
       return kAccepted;
@@ -218,7 +218,7 @@ void UserPredictProcessor::OnCommit(Context* ctx) {
 
   bool is_sgram_prediction = false;
   for (const auto& c : state.pending_cands()) {
-    if (c.word == text && c.db_key.compare(0, 2, "S\t") == 0) {
+    if (c.word == text && c.db_key.compare(0, 2, "S|") == 0) {
       is_sgram_prediction = true;
       break;
     }
@@ -277,29 +277,25 @@ void UserPredictProcessor::LearnCommit(const string& text) {
     last_written_keys[key] = val;
 
     time_t now = std::time(nullptr);
+    UserDbValue v;
     if (val.empty()) {
-      db->Update(key, string{"1|"} + std::to_string(static_cast<int>(now)));
+      v.commits = 1;
+      v.dee = 1;
+      v.tick = static_cast<TickCount>(now);
     } else {
-      size_t pipe_pos = val.find('|');
-      int count = 1;
-      time_t ts = 0;
-      if (pipe_pos != string::npos) {
-        count = std::stoi(val.substr(0, pipe_pos));
-        ts = static_cast<time_t>(std::stoll(val.substr(pipe_pos + 1)));
-      } else {
-        count = std::stoi(val);
-      }
-
-      time_t age = now - ts;
+      v.Unpack(val);
+      time_t age = now - static_cast<time_t>(v.tick);
       int limit = state.config().expiry_seconds;
-
       if (age > limit) {
-        db->Update(key, string{"1|"} + std::to_string(static_cast<int>(now)));
+        v.commits = 1;
+        v.dee = 1;
       } else {
-        db->Update(key, std::to_string(count + 1) + "|" +
-                            std::to_string(static_cast<int>(now)));
+        v.commits++;
+        v.dee = v.commits;
       }
+      v.tick = static_cast<TickCount>(now);
     }
+    db->Update(key, v.Pack());
   };
 
   bool should_record = true;
@@ -352,19 +348,19 @@ void UserPredictProcessor::LearnCommit(const string& text) {
           string suffix;
           for (int j = len_u1 - l; j < len_u1; j++)
             suffix += u1_chars[j];
-          update_memory(string{"P\t"} + suffix + "\t" + text);
+          update_memory(string{"P|"} + suffix + " \t" + text);
         }
       }
 
       if (len_u1 <= 4 && !state.history().empty()) {
-        update_memory(string{"1\t"} + state.last_commit() + "\t" + text);
+        update_memory(string{"1|"} + state.last_commit() + " \t" + text);
       }
 
       if (len_u1 <= 4 && state.history().size() >= 2) {
         const auto& u0 = state.history()[state.history().size() - 2];
         int len_u0 = static_cast<int>(UserPredictContext::Utf8Len(u0));
         if ((len_u0 + len_u1) <= 5) {
-          update_memory(string{"2\t"} + u0 + "\t" + state.last_commit() + "\t" +
+          update_memory(string{"2|"} + u0 + "|" + state.last_commit() + " \t" +
                         text);
         }
       }
@@ -375,7 +371,7 @@ void UserPredictProcessor::LearnCommit(const string& text) {
       string part2 = text_chars[2] + text_chars[3];
       bool is_known_prefix = false;
       for (const auto& prefix : {"1", "P"}) {
-        string query_key = string{prefix} + "\t" + part1 + "\t";
+        string query_key = string{prefix} + "|" + part1 + " \t";
         auto da = db->Query(query_key);
         if (da && !da->exhausted()) {
           string k, v;
@@ -387,7 +383,7 @@ void UserPredictProcessor::LearnCommit(const string& text) {
         }
       }
       if (is_known_prefix) {
-        update_memory(string{"1\t"} + part1 + "\t" + part2);
+        update_memory(string{"1|"} + part1 + " \t" + part2);
       }
     }
   }
@@ -418,36 +414,14 @@ void UserPredictProcessor::OnUpdate(Context* ctx) {
 
   string input = ctx->input();
 
-  if (input == "/clean") {
-    ctx->Clear();
-    int deleted = state.CleanExpiredEntries(string{});
-    engine_->CommitText("Predict DB cleaned: " + std::to_string(deleted) +
-                        " expired entries removed.");
-    return;
-  }
-
-  if (input == "/outpredict") {
-    ctx->Clear();
-    string data = state.ExportAll();
-    if (!data.empty()) {
-      path export_path =
-          Service::instance().deployer().user_data_dir / "predict_export.txt";
-      std::ofstream out(export_path.u8string());
-      if (out.is_open()) {
-        out << data;
-        out.close();
-      }
-    }
-    return;
-  }
-
-  if (input == "/inpredict") {
+  if (input == "/sgin") {
     ctx->Clear();
     path import_path =
-        Service::instance().deployer().user_data_dir / "predict_import.txt";
+        Service::instance().deployer().user_data_dir / "predict_sgram.txt";
     std::ifstream in(import_path.u8string());
     if (in.is_open()) {
-      state.ImportFromFile(in);
+      state.ImportSgram(in);
+      engine_->CommitText("S-gram imported.");
     }
     return;
   }
@@ -507,7 +481,6 @@ void UserPredictProcessor::OnDelete(Context* ctx) {
   auto cand = seg->GetCandidateAt(idx);
 
   if (cand && cand->type() == "predict") {
-    state.RemoveCandidate(cand->text());
     ctx->Clear();
     state.ResetMemoryChain();
   }
