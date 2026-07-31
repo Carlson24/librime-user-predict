@@ -247,7 +247,13 @@ void UserPredictProcessor::OnCommit(Context* ctx) {
     }
     if (state.config().predict_style == "post" ||
         state.config().predict_style == "all") {
-      need_create_predict_segment_ = true;
+      if (!state.pending_cands().empty()) {
+        need_create_predict_segment_ = true;
+      } else {
+        state.predict_count() = 0;
+        state.is_predicting() = false;
+        need_create_predict_segment_ = false;
+      }
     }
     if (state.config().predict_style != "post" &&
         state.config().predict_style != "all") {
