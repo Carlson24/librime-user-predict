@@ -447,9 +447,10 @@ vector<PredictCandidate> UserPredictContext::GetPredictions(
       for (size_t i = history_.size() - n; i < history_.size(); i++)
         prefix += history_[i];
 
-      FetchAndClean(string{"S|"} + prefix + " \t", 1000000.0, cands, seen);
-
-      FetchSgramCompletion(prefix, cands, seen);
+      if (Utf8Len(prefix) >= 2) {
+        FetchAndClean(string{"S|"} + prefix + " \t", 1000000.0, cands, seen);
+        FetchSgramCompletion(prefix, cands, seen);
+      }
 
       if (cands.size() >= static_cast<size_t>(config_.max_candidates))
         break;
