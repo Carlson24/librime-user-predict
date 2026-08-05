@@ -398,7 +398,8 @@ void UserPredictProcessor::LearnCommit(const string& text) {
     state.ResetMemoryChain();
   } else if (state.last_commit() != text) {
     state.history().push_back(text);
-    if (state.history().size() > 2)
+    if (state.history().size() >
+        static_cast<size_t>(state.config().max_history_entries))
       state.history().erase(state.history().begin());
     state.last_commit() = text;
   }

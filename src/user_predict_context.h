@@ -29,6 +29,7 @@ struct UserPredictConfig {
   double decay_rate = 0.85;
   int scan_limit = 40;
   int64_t context_timeout_ms = 30000;
+  int max_history_entries = 5;
   string predict_style = "reorder";
   string db_name = "user_predict";
   bool use_space_to_commit = true;
@@ -88,6 +89,9 @@ class UserPredictContext {
                      double multiplier,
                      vector<PredictCandidate>& cands,
                      set<string>& seen);
+  void FetchSgramCompletion(const string& prefix,
+                            vector<PredictCandidate>& cands,
+                            set<string>& seen);
 
   UserPredictConfig config_;
   the<UserDbWrapper<LevelDb>> db_;

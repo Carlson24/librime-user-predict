@@ -189,6 +189,9 @@ void UserPredictContext::LoadConfig(Config* config) {
 
   config->GetBool("user_predict/use_space_to_commit",
                   &config_.use_space_to_commit);
+
+  config->GetInt("user_predict/max_history_entries",
+                 &config_.max_history_entries);
 }
 
 bool UserPredictContext::EnsureDb() {
@@ -359,6 +362,77 @@ void UserPredictContext::FetchAndClean(const string& query_key,
   }
 }
 
+void UserPredictContext::FetchSgramCompletion(const string& prefix,
+                                              vector<PredictCandidate>& cands,
+                                              set<string>& seen) {
+  if (!db_ || prefix.empty())
+    return;
+
+  string query_key = "S|" + prefix;
+  auto da = db_->Query(query_key);
+  if (!da || da->exhausted())
+    return;
+
+  time_t now = std::time(nullptr);
+  int scan_count = 0;
+
+  string key, value;
+  while (da->GetNextRecord(&key, &value)) {
+    if (scan_count >= config_.scan_limit)
+      break;
+    if (key.compare(0, query_key.size(), query_key) != 0)
+      break;
+
+    auto tab_pos = key.find(" \t");
+    if (tab_pos == string::npos) {
+      scan_count++;
+      continue;
+    }
+
+    string continuation = key.substr(query_key.size(),
+                                     tab_pos - query_key.size());
+    string prediction = key.substr(tab_pos + 2);
+
+    UserDbValue v(value);
+    int count = v.commits;
+    time_t ts = static_cast<time_t>(v.tick);
+
+    if (ts == 0)
+      ts = now - config_.expiry_seconds - 1;
+
+    if ((now - ts) > config_.expiry_seconds) {
+      db_->Erase(key);
+      scan_count++;
+      continue;
+    }
+
+    if (count > 0) {
+      double age_days = (now - ts) / 86400.0;
+      double base_score = count * pow(config_.decay_rate, age_days);
+
+      if (!continuation.empty()) {
+        if (seen.find(continuation) == seen.end()) {
+          PredictCandidate c;
+          c.word = continuation;
+          c.weight = base_score * 2000000.0;
+          c.db_key = key;
+          cands.push_back(c);
+          seen.insert(continuation);
+        }
+      } else if (!prediction.empty() &&
+                 seen.find(prediction) == seen.end()) {
+        PredictCandidate c;
+        c.word = prediction;
+        c.weight = base_score * 1000000.0;
+        c.db_key = key;
+        cands.push_back(c);
+        seen.insert(prediction);
+      }
+    }
+    scan_count++;
+  }
+}
+
 vector<PredictCandidate> UserPredictContext::GetPredictions(
     const string& prev_commit) {
   if (prev_commit.empty() || !db_)
@@ -368,8 +442,18 @@ vector<PredictCandidate> UserPredictContext::GetPredictions(
   set<string> seen;
 
   if (!history_.empty()) {
-    FetchAndClean(string{"S|"} + history_.back() + " \t", 1000000.0, cands,
-                  seen);
+    for (size_t n = history_.size(); n >= 1; n--) {
+      string prefix;
+      for (size_t i = history_.size() - n; i < history_.size(); i++)
+        prefix += history_[i];
+
+      FetchAndClean(string{"S|"} + prefix + " \t", 1000000.0, cands, seen);
+
+      FetchSgramCompletion(prefix, cands, seen);
+
+      if (cands.size() >= static_cast<size_t>(config_.max_candidates))
+        break;
+    }
   }
 
   if (history_.size() >= 2) {
