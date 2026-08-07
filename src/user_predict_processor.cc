@@ -102,14 +102,6 @@ ProcessResult UserPredictProcessor::ProcessKeyEvent(const KeyEvent& key_event) {
   }
 
   if (ctx.is_predicting()) {
-    if ((ch >= XK_0 && ch <= XK_9) || (ch >= XK_KP_0 && ch <= XK_KP_9)) {
-      int digit = (ch >= XK_KP_0 && ch <= XK_KP_9) ? ch - XK_KP_0 : ch - XK_0;
-      ctx.ResetMemoryChain();
-      context->Clear();
-      engine_->CommitText(std::to_string(digit));
-      return kAccepted;
-    }
-
     if (ch == XK_BackSpace || ch == XK_Escape) {
       ctx.ResetMemoryChain();
       context->Clear();
