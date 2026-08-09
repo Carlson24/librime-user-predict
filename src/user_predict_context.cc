@@ -389,8 +389,8 @@ void UserPredictContext::FetchSgramCompletion(const string& prefix,
       continue;
     }
 
-    string continuation = key.substr(query_key.size(),
-                                     tab_pos - query_key.size());
+    string continuation =
+        key.substr(query_key.size(), tab_pos - query_key.size());
     string prediction = key.substr(tab_pos + 2);
 
     UserDbValue v(value);
@@ -419,8 +419,7 @@ void UserPredictContext::FetchSgramCompletion(const string& prefix,
           cands.push_back(c);
           seen.insert(continuation);
         }
-      } else if (!prediction.empty() &&
-                 seen.find(prediction) == seen.end()) {
+      } else if (!prediction.empty() && seen.find(prediction) == seen.end()) {
         PredictCandidate c;
         c.word = prediction;
         c.weight = base_score * 1000000.0;
@@ -464,8 +463,7 @@ vector<PredictCandidate> UserPredictContext::GetPredictions(
     size_t len_u1 = Utf8Len(u1);
 
     if (len_u1 <= 4 && (len_u0 + len_u1) <= 5) {
-      FetchAndClean(string{"2|"} + u0 + "|" + u1 + " \t", 10000.0, cands,
-                    seen);
+      FetchAndClean(string{"2|"} + u0 + "|" + u1 + " \t", 10000.0, cands, seen);
     }
   }
 
