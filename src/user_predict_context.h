@@ -32,6 +32,7 @@ struct UserPredictConfig {
   int max_history_entries = 5;
   string predict_style = "reorder";
   string db_name = "user_predict";
+  string sgram_file = "predict_sgram.txt";
   bool use_space_to_commit = true;
 };
 

@@ -416,9 +416,10 @@ void UserPredictProcessor::OnUpdate(Context* ctx) {
   if (input == "/sgin") {
     ctx->Clear();
     const auto& deployer = Service::instance().deployer();
-    std::ifstream in((deployer.user_data_dir / "predict_sgram.txt").u8string());
+    const string& sgram_file = state.config().sgram_file;
+    std::ifstream in((deployer.user_data_dir / sgram_file).u8string());
     if (!in.is_open())
-      in.open((deployer.shared_data_dir / "predict_sgram.txt").u8string());
+      in.open((deployer.shared_data_dir / sgram_file).u8string());
     if (in.is_open()) {
       state.ImportSgram(in);
       engine_->CommitText("S-gram imported.");

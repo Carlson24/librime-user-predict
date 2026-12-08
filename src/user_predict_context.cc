@@ -187,6 +187,12 @@ void UserPredictContext::LoadConfig(Config* config) {
     config_.db_name += ".userdb";
   }
 
+  string sgram_file;
+  if (config->GetString("user_predict/sgram_file", &sgram_file) &&
+      !sgram_file.empty()) {
+    config_.sgram_file = sgram_file;
+  }
+
   config->GetBool("user_predict/use_space_to_commit",
                   &config_.use_space_to_commit);
 
