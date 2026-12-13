@@ -108,6 +108,13 @@ ProcessResult UserPredictProcessor::ProcessKeyEvent(const KeyEvent& key_event) {
       return kAccepted;
     }
 
+    // 预测菜单显示时，数字键是候选选择键，放行给 selector 处理。
+    if (context->HasMenu() &&
+        ((ch >= XK_0 && ch <= XK_9) ||
+         (ch >= XK_KP_0 && ch <= XK_KP_9))) {
+      return kNoop;
+    }
+
     if (IsPunctuationKeycode(ch)) {
       return kNoop;
     }
